@@ -1,0 +1,47 @@
+defmodule ElixirServer.Router do
+  use Plug.Router
+  import EEx
+
+  # テンプレートファイルを読み込んで関数として定義
+  @template_path Path.expand("templates/index.eex", __DIR__)
+  embed_templates_from_file = @template_path
+  
+  # クエリパラメータをパースする設定
+  plug Plug.Parsers, parsers: [:urlencoded]
+  plug :match
+  plug :dispatch
+
+  get "/" do
+    conn = fetch_query_params(conn)
+    q_zip = conn.params["q"] || ""
+    q_addr = conn.params["addr"] || ""
+
+    # SQLの組み立て（Node.js版と同じロジック）
+    {sql, params} = cond do
+      q_zip != "" ->
+        {"SELECT zipcode, prefectures, city, town FROM zip_table WHERE zipcode = ? LIMIT 100", [q_zip]}
+      q_addr != "" ->
+        {"SELECT zipcode, prefectures, city, town FROM zip_table WHERE CONCAT(prefectures, city, town) LIKE ? LIMIT 100", ["%#{q_addr}%"]}
+      true ->
+        {nil, []}
+    end
+
+    rows = if sql do
+      case Ecto.Adapters.SQL.query(ElixirServer.Repo, sql, params) do
+        {:ok, result} -> result.rows
+        _ -> []
+      end
+    else
+      []
+    end
+
+    # EExでHTMLを生成
+    html = EEx.eval_file(@template_path, [q_zip: q_zip, q_addr: q_addr, rows: rows])
+    
+    send_resp(conn, 200, html)
+  end
+
+  match _ do
+    send_resp(conn, 404, "Not Found")
+  end
+end
